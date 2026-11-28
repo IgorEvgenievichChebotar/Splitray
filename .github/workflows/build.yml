@@ -1,0 +1,97 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: gui
+
+      - name: Build GUI
+        run: cargo build --release --manifest-path gui/Cargo.toml
+
+      - name: Download Xray-core
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; "User-Agent" = "Splitray" }
+          $release = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/XTLS/Xray-core/releases/latest"
+          $asset = $release.assets | Where-Object { $_.name -eq "Xray-windows-64.zip" } | Select-Object -First 1
+          if (-not $asset) { throw "Xray-windows-64.zip not found in the latest Xray-core release" }
+          Invoke-WebRequest -Headers @{ "User-Agent" = "Splitray" } -Uri $asset.browser_download_url -OutFile xray.zip
+          Expand-Archive -Path xray.zip -DestinationPath xray -Force
+
+      - name: Package app files
+        shell: pwsh
+        run: |
+          $pkg = "build\Splitray"
+          New-Item -ItemType Directory -Path "$pkg\app" -Force | Out-Null
+          Copy-Item "gui\target\release\splitray.exe" "$pkg\Splitray.exe"
+          Copy-Item "xray\xray.exe", "xray\wintun.dll", "xray\geoip.dat", "xray\geosite.dat" "$pkg\app\"
+          Copy-Item "xray\LICENSE", "xray\LICENSE-Wintun" "$pkg\app\"
+          Copy-Item "README.md", "LICENSE", "assets\splitray.ico", "assets\Noto-OFL.txt" "$pkg\"
+
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          $portable = "build\portable\Splitray"
+          New-Item -ItemType Directory -Path $portable -Force | Out-Null
+          Copy-Item "build\Splitray\*" $portable -Recurse
+          Set-Content -Path "$portable\portable.txt" -Value "Splitray portable: settings are stored in the config folder next to the exe" -Encoding ASCII
+          Compress-Archive -Path $portable -DestinationPath "Splitray-windows-x64.zip" -Force
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $version = $env:GITHUB_REF_NAME.Substring(1)
+          } else {
+            $version = (Select-String -Path "gui\Cargo.toml" -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$version" "installer\splitray.iss"
+          $setup = Get-ChildItem "dist\Splitray-*-setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "Installer was not produced" }
+
+      - name: Upload portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Splitray-windows-x64
+          path: Splitray-windows-x64.zip
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Splitray-setup
+          path: dist/Splitray-*-setup.exe
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            Splitray-windows-x64.zip
+            dist/Splitray-*-setup.exe
+          generate_release_notes: true

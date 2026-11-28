@@ -1,0 +1,11 @@
+# Local artifacts and secrets
+/gui/target/
+/build/
+/dist/
+/app/
+/config/
+/Splitray.exe
+*.exe
+*.zip
+*.log
+*.pdb
